@@ -9,32 +9,38 @@ SITUATIONS = NORMAL + FAULTS[1:]
 NOISE = {"noise_i": 0.05, "noise_v": 0.5}
 
 
-# load (ohm), grid voltage (share of 380 V), smallest grid dip, noise factor
+# How much one converter may differ from the next. My assumptions, typical for datasheet tolerances.
+SPREAD = {"k_La": 0.10, "k_Lb": 0.10, "k_Lc": 0.10, "k_up": 0.10, "k_low": 0.10,     # parts: +-10 %
+          "g0": 0.01, "g1": 0.01, "g2": 0.01, "g3": 0.01, "g4": 0.005, "g5": 0.005,  # sensor gain
+          "o0": 1.0, "o1": 1.0, "o2": 0.05, "o3": 0.05, "o4": 1.0, "o5": 0.5}        # sensor offset, V and A
+
+# load (ohm), grid voltage (share of 380 V), smallest grid dip, noise factor (or its range), share of SPREAD
 RANGES = {
-    "normal": ([(180, 400)], [(0.95, 1.05)], 0.87, 1),
-    "wide": ([(150, 600)], [(0.92, 1.08)], 0.90, 1),                                  # training
-    "wide_noisy": ([(150, 600)], [(0.92, 1.08)], 0.90, 2),
+    "normal": ([(180, 400)], [(0.95, 1.05)], 0.87, 1, 0),
+    "wide": ([(150, 600)], [(0.92, 1.08)], 0.90, 1, 0),                               # first training
+    "wide_noisy": ([(150, 600)], [(0.92, 1.08)], 0.90, 2, 0),
     # Never trained. No high grid voltage: with a light load the start-up charge passes 780 V,
     # so rule 2 stops the converter before it ever runs.
-    "outside": ([(140, 150), (600, 800)], [(0.90, 0.92)], 0.90, 2),
+    "outside": ([(140, 150), (600, 800)], [(0.90, 0.92)], 0.90, 2, 0),
+    "units": ([(150, 600)], [(0.92, 1.08)], 0.90, (1, 3), 1),                         # second training
+    "units_far": ([(150, 600)], [(0.92, 1.08)], 0.90, 2, 1.5),                        # never trained: 1.5x the spread
 }
 
 
 def make_cases(per_situation, seed, conditions="normal"):
     """Return [(situation, simulator settings)]. A dip never goes below 80 %, the limit of rule 6."""
-    loads, lines, dip, factor = RANGES[conditions]
+    loads, lines, dip, factor, spread = RANGES[conditions]
 
     def pick(parts):
         return r.uniform(*(parts[0] if len(parts) == 1 else parts[r.integers(len(parts))]))
 
-    noise = {k: v * factor for k, v in NOISE.items()}
     r = np.random.default_rng(seed)
     cases = []
     for s in SITUATIONS:
         for _ in range(per_situation):
             p = {"R": pick(loads), "v_line": 380 * pick(lines),
                  "t_fault": 0.5 + r.uniform(0, 1 / 60),       # any point of the grid cycle
-                 "seed": int(r.integers(1, 2**31)), **noise}
+                 "seed": int(r.integers(1, 2**31))}
             if s == "load_step":
                 p["R_new"] = pick(loads)
             elif s == "grid_dip":
@@ -43,5 +49,9 @@ def make_cases(per_situation, seed, conditions="normal"):
                 p["severity"] = r.choice([r.uniform(0.85, 0.97), r.uniform(1.03, 1.15)])
             elif s == "cup_loss":
                 p["severity"] = r.uniform(0.4, 0.8)
+            level = r.uniform(*factor) if isinstance(factor, tuple) else factor
+            p |= {k: v * level for k, v in NOISE.items()}
+            if spread:
+                p |= {k: (0 if k[0] == "o" else 1) + v * spread * r.uniform(-1, 1) for k, v in SPREAD.items()}
             cases.append((s, {"fault": s if s in FAULTS else "none", **p}))
     return cases

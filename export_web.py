@@ -2,6 +2,7 @@
 import base64, json, subprocess, sys
 import numpy as np
 import torch
+from cases import SPREAD
 from dataset import DT, T0
 from sim import FAULTS, ROOT, SIGNALS
 from train import AGREE, STRIDE, W, Net
@@ -24,7 +25,7 @@ if __name__ == "__main__":
         g = (bn.weight / (bn.running_var + bn.eps).sqrt()).detach()
         layers.append({"inputs": conv.in_channels, "outputs": conv.out_channels, "size": conv.kernel_size[0], "stride": conv.stride[0],
                        "w": b64(conv.weight.detach() * g[:, None, None]), "b": b64((conv.bias.detach() - bn.running_mean) * g + bn.bias.detach())})
-    model = {"faults": FAULTS, "signals": SIGNALS, "window": W, "stride": STRIDE, "agree": AGREE, "limit": saved["limit"], "t0": T0, "dt": DT,
+    model = {"faults": FAULTS, "signals": SIGNALS, "window": W, "stride": STRIDE, "agree": AGREE, "limit": saved["limit"], "t0": T0, "dt": DT, "spread": SPREAD,
              "layers": layers, "head": {"w": b64(net.head.weight.detach()), "b": b64(net.head.bias.detach())}}
     (ROOT / "docs/model.json").write_text(json.dumps(model), encoding="utf-8")
     for f in ("sim.wasm", "model.json"):

@@ -1,4 +1,4 @@
-"""Does the browser version give the same answers as Python? Needs Node, dataset.py test and train.py first."""
+"""Does the browser version give the same answers as Python? Needs Node, dataset.py units and train.py first."""
 import json, subprocess
 import numpy as np
 import torch
@@ -21,9 +21,9 @@ console.log(JSON.stringify({ out, ms: (Date.now() - start) / out.length }));
 
 if __name__ == "__main__":
     exe = build()
-    every = make_cases(*SETS["test"])
+    every = make_cases(*SETS["units"])
     pick = [k for k in range(len(every)) if k % 100 < 8]                    # 8 of each situation
-    with np.load(ROOT / "build/test.npz") as f:
+    with np.load(ROOT / "build/units.npz") as f:
         x, code = f["x"][pick], f["code"][pick]
     # the native program must still give the stored data bit for bit
     assert all(np.array_equal(simulate(exe, every[k])[0], x[n]) for n, k in list(enumerate(pick))[::8]), "sim.c changed its results"

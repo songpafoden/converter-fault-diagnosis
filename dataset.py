@@ -8,6 +8,8 @@ from sim import ROOT, build, run
 
 SETS = {  # name: (cases per situation, seed, conditions). "test" = the 900 cases of score_rules.py
     "train": (400, 101, "wide"), "val": (100, 202, "wide"),
+    "train_units": (1200, 111, "units"), "val_units": (100, 212, "units"),
+    "units": (100, 707, "units"), "units_far": (100, 808, "units_far"),
     "test": (100, 2, "normal"), "noisy": (100, 505, "wide_noisy"), "outside": (100, 606, "outside")}
 T0, DT = 0.45, 50e-6            # first sample, sampling period (20 kHz)
 
@@ -30,7 +32,7 @@ if __name__ == "__main__":
     for name in sys.argv[1:] or SETS:
         n, seed, conditions = SETS[name]
         start, cases = time.time(), make_cases(n, seed, conditions)
-        with ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as ex:
+        with ThreadPoolExecutor(max(1, os.cpu_count() - 2)) as ex:
             x, code, t = zip(*ex.map(lambda c: simulate(exe, c), cases))
         np.savez(ROOT / f"build/{name}.npz", x=np.stack(x), code=code, t_code=t,
                  situation=[SITUATIONS.index(c[0]) for c in cases], t_fault=[c[1]["t_fault"] for c in cases])

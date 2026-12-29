@@ -51,13 +51,20 @@ static double t_rec = 0.0, rec_step = 1; /* record from t_rec, every rec_step mi
 static double substeps = 10;
 static double R_new = 0.0, v_new = 1.0; /* not faults: from t_fault, a new load (ohm) and a grid voltage factor */
 static double noise_i = 0.0, noise_v = 0.0, seed = 1; /* sensor noise, standard deviation in A and V */
+/* How this one converter differs from the drawing. Factors for the parts, gain and offset for the sensors
+   in the order vab, vbc, ia, ib, vdc, vup. */
+static double k_L[3] = {1, 1, 1}, k_up = 1.0, k_low = 1.0;
+static double gain[6] = {1, 1, 1, 1, 1, 1}, off[6] = {0};
 static double protection = 0;           /* 1 = the fault checks may turn all switches off */
 static struct { const char *name; double *p; } arg[] = {
     {"t_end",&t_end}, {"v_line",&v_line}, {"freq",&freq}, {"L",&L}, {"C",&C}, {"R",&R}, {"R_up",&R_up},
     {"fault",&fault}, {"t_fault",&t_fault}, {"severity",&severity},
     {"t_rec",&t_rec}, {"rec_step",&rec_step}, {"substeps",&substeps},
     {"R_new",&R_new}, {"v_new",&v_new}, {"noise_i",&noise_i}, {"noise_v",&noise_v}, {"seed",&seed},
-    {"protection",&protection} };
+    {"protection",&protection},
+    {"k_La",&k_L[0]}, {"k_Lb",&k_L[1]}, {"k_Lc",&k_L[2]}, {"k_up",&k_up}, {"k_low",&k_low},
+    {"g0",&gain[0]}, {"g1",&gain[1]}, {"g2",&gain[2]}, {"g3",&gain[3]}, {"g4",&gain[4]}, {"g5",&gain[5]},
+    {"o0",&off[0]}, {"o1",&off[1]}, {"o2",&off[2]}, {"o3",&off[3]}, {"o4",&off[4]}, {"o5",&off[5]} };
 enum { N_ARG = sizeof arg / sizeof arg[0], N_SIG = 15 };
 
 static void record(const float *r);
@@ -70,7 +77,7 @@ static int simulate(void)
     const double R_OFF = 20000.0, CTRL = 1e-6, PI = 3.14159265358979;
 
     double i[3] = {0}, v_up = 0.0, v_low = 0.0, in[6], out[40];
-    double C_up = C, dt = CTRL / (int)substeps, vp = v_line * sqrt(2.0 / 3.0);
+    double C_up = C * k_up, C_low = C * k_low, dt = CTRL / (int)substeps, vp = v_line * sqrt(2.0 / 3.0);
     rng = 88172645463325252ULL ^ ((unsigned long long)seed * 2654435761ULL);
     for (int k = 0; k < 20; k++) uniform();
     long steps = lround(t_end / CTRL);
@@ -86,6 +93,7 @@ static int simulate(void)
         /* what the sensors tell the controller */
         in[0] = e[0] - e[1]; in[1] = e[1] - e[2];
         in[2] = i[0]; in[3] = i[1]; in[4] = v_up + v_low; in[5] = v_up;
+        for (int k = 0; k < 6; k++) in[k] = gain[k] * in[k] + off[k];
         if (bad == IA_ZERO)  in[2] = 0.0;
         if (bad == VAB_ZERO) in[0] = 0.0;
         if (bad == VUP_GAIN) in[5] *= severity;
@@ -101,7 +109,7 @@ static int simulate(void)
         if (code) on[0] = on[1] = on[2] = 0;
         if (bad == SA_OPEN)  on[0] = 0;
         if (bad == SA_SHORT) on[0] = 1;
-        if (bad == CUP_LOSS) C_up = C * severity;
+        if (bad == CUP_LOSS) C_up = C * k_up * severity;
 
         if (t >= t_rec && n % (int)rec_step == 0) {
             float r[N_SIG] = { (float)t, (float)in[0], (float)in[1], (float)in[2], (float)in[3], (float)in[4], (float)in[5],
@@ -110,17 +118,18 @@ static int simulate(void)
         }
 
         for (int s = 0; s < (int)substeps; s++) {
-            double x[3], i_p = 0.0, i_n = 0.0, v_m;
+            double x[3], i_p = 0.0, i_n = 0.0, v_m = 0.0, y = 0.0;
             for (int k = 0; k < 3; k++) {
                 x[k] = on[k] ? 0.0 : i[k] * R_OFF;
                 if (x[k] > v_up)        { x[k] = v_up;   i_p += i[k] - v_up / R_OFF; }
                 else if (x[k] < -v_low) { x[k] = -v_low; i_n -= i[k] + v_low / R_OFF; }
             }
-            v_m = -(x[0] + x[1] + x[2]) / 3.0;    /* M seen from the grid neutral: the currents add up to 0 */
-            for (int k = 0; k < 3; k++) i[k] += (e[k] - x[k] - v_m) / L * dt;
+            for (int k = 0; k < 3; k++) { v_m += (e[k] - x[k]) / k_L[k]; y += 1.0 / k_L[k]; }
+            v_m /= y;    /* M seen from the grid neutral: the currents add up to 0 */
+            for (int k = 0; k < 3; k++) i[k] += (e[k] - x[k] - v_m) / (L * k_L[k]) * dt;
             double i_load = (v_up + v_low) / R, i_extra = R_up > 0.0 ? v_up / R_up : 0.0;
             v_up  += (i_p - i_load - i_extra) / C_up * dt;
-            v_low += (i_n - i_load) / C * dt;
+            v_low += (i_n - i_load) / C_low * dt;
         }
         if (!isfinite(i[0]) || !isfinite(v_up)) return 3;
     }

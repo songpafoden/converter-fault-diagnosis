@@ -1,5 +1,5 @@
 """Train a small network on the sensor signals and compare it with the six rules on the same cases."""
-import time
+import sys, time
 import numpy as np
 import torch
 from torch import nn
@@ -11,7 +11,15 @@ from sim import FAULTS, ROOT
 W = 800          # window: 40 ms, a bit more than two grid cycles
 STRIDE = 100     # a new decision every 5 ms
 AGREE = 3        # alarm only when three decisions in a row name the same fault
-MAX_NOISE = 3.0  # training sees every noise level from 1x to 3x
+# name: (training set, cases per situation, validation set, noise added on top up to this factor)
+RECIPES = {
+    "first": ("train", 400, "val", 3.0),            # every converter identical, noise added afterwards
+    "units_100": ("train_units", 100, "val_units", 1.0),
+    "units_400": ("train_units", 400, "val_units", 1.0),
+    "units_1200": ("train_units", 1200, "val_units", 1.0),
+}
+FINAL = "units_1200"                                # seed 0 of this one goes into the demo page
+TESTS = ("test", "noisy", "outside", "units", "units_far")
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 CLASS = torch.tensor([0 if s in NORMAL else FAULTS.index(s) for s in SITUATIONS])
 
@@ -28,9 +36,14 @@ class Net(nn.Module):
         return self.head(torch.cat([h.mean(2), h.amax(2)], 1))
 
 
-def load(name):
+def load(name, per_situation=None):
     with np.load(ROOT / f"build/{name}.npz") as f:
         d = {k: f[k] for k in f.files}
+    keep = ~(d["t_code"] < d["t_fault"])                # stopped during start-up: nothing to diagnose, see README
+    print(f"{name}: {(~keep).sum()} of {len(keep)} converters stopped during start-up")
+    size = len(keep) // len(SITUATIONS)
+    keep &= np.arange(len(keep)) % size < (per_situation or size)
+    d = {k: v[keep] for k, v in d.items()}
     d["x"] = torch.tensor(d["x"], device=DEV)
     return d
 
@@ -52,7 +65,7 @@ def add_noise(x, factor):
     return (x + extra).clamp(-8, 8)
 
 
-def fit(d, seed, steps=3000, batch=512):
+def fit(d, seed, max_noise, steps=3000, batch=512):
     torch.manual_seed(seed)
     net = Net().to(DEV)
     opt = torch.optim.AdamW(net.parameters(), 3e-3, weight_decay=1e-3)
@@ -68,7 +81,7 @@ def fit(d, seed, steps=3000, batch=512):
         after = end - fault_at[case]                       # samples since the event
         y = torch.where(after > 0, label[case], 0)
         y[(after > 0) & (after < 40) & (y > 0)] = -100     # less than 2 ms of fault: too early to judge
-        x = add_noise(windows(d["x"], case, end), 1 + (MAX_NOISE - 1) * torch.rand(batch, device=DEV))
+        x = add_noise(windows(d["x"], case, end), 1 + (max_noise - 1) * torch.rand(batch, device=DEV))
         loss = nn.functional.cross_entropy(net(x), y, ignore_index=-100)
         opt.zero_grad(); loss.backward(); opt.step(); sched.step()
     return net.eval()
@@ -102,9 +115,9 @@ def score(d, code, t):
     return ((code > 0) & ~early)[fault].mean(), ((code > 0) & (~fault | early)).mean(), ((code == truth) & ~early)[fault].mean()
 
 
-def choose_limit(net, d):
+def choose_limit(net, d, max_noise):
     """Lowest certainty that gives no false alarm on the validation cases, at normal and at the highest noise."""
-    runs = [predict(net, d, k) for k in (1.0, MAX_NOISE)]
+    runs = [predict(net, d, k) for k in {1.0, max_noise}]
     for limit in (0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995, 0.999):
         if all(score(d, *first_alarm(*r, limit))[1] == 0 for r in runs):
             break
@@ -116,29 +129,25 @@ if __name__ == "__main__":
     q = np.eye(3)[[[0, 1, 1, 0, 2, 2, 2]]]
     assert first_alarm(q, np.arange(7), 0.5) == (2, 6)
 
-    sets = {k: load(k) for k in ("train", "val", "test", "noisy", "outside")}
-    tests = ("test", "noisy", "outside")
-    line = "{:8s} {:8s} detected {:6.1%}  false alarms {:5.1%}  named {:6.1%}"
-    print(f"{sum(p.numel() for p in Net().parameters())} parameters, {DEV}")
-    for k in tests:
-        d = sets[k]
-        assert not (d["t_code"] < d["t_fault"]).any()      # the rules never tripped too early
-        print(line.format(k, "rules", *summarize([SITUATIONS[i] for i in d["situation"]], d["code"])[:3]))
-    for seed in range(3):
-        start = time.time()
-        net = fit(sets["train"], seed)
-        limit = choose_limit(net, sets["val"])
-        print(f"-- seed {seed}: {time.time() - start:.0f} s, certainty limit {limit}")
-        for k in tests:
-            d = sets[k]
-            code, t = first_alarm(*predict(net, d), limit)
-            print(line.format(k, "network", *score(d, code, t)))
-            if seed == 0:
-                delay = (t - d["t_fault"]) * 1000
-                print(f"{'':11s}" + "".join(f"{f[:9]:>10s}" for f in FAULTS) + "  median ms")
-                for i, s in enumerate(SITUATIONS):
-                    m = d["situation"] == i
-                    dl = delay[m & (code > 0)]
-                    print(f"{s:11s}" + "".join(f"{(code[m] == c).sum():10d}" for c in range(7)) + (f"{np.median(dl):11.1f}" if len(dl) else ""))
-        if seed == 0:
-            torch.save({"net": net.state_dict(), "limit": limit}, ROOT / "build/net.pt")
+    names = sys.argv[1:] or list(RECIPES)
+    tests = {k: load(k) for k in TESTS}
+    line = "{:11s} {:10s} detected {:6.1%}  false alarms {:5.1%}  named {:6.1%}"
+    for k, d in tests.items():
+        found, _, named, _ = summarize([SITUATIONS[i] for i in d["situation"]], d["code"])
+        false = ((d["code"] > 0) & (CLASS.numpy()[d["situation"]] == 0)).mean()
+        print(line.format("rules", k, found, false, named), f" ({len(d['code'])} cases)")
+    for name in names:
+        source, size, check, max_noise = RECIPES[name]
+        train, val, start = load(source, size), load(check), time.time()
+        nets = [fit(train, seed, max_noise) for seed in range(3)]
+        limits = [choose_limit(net, val, max_noise) for net in nets]
+        print(f"\n== {name}: {len(train['code'])} cases, three trainings in {time.time() - start:.0f} s, limits {limits}")
+        for k, d in tests.items():
+            results = [first_alarm(*predict(net, d), limit) for net, limit in zip(nets, limits)]
+            scores = np.array([score(d, *x) for x in results])
+            print(line.format(name, k, *scores.mean(0)), " named, each:", " ".join(f"{x:.1%}" for x in scores[:, 2]),
+                  " false, each:", " ".join(f"{x:.1%}" for x in scores[:, 1]))
+            by = [np.mean([(c[d["situation"] == i] == CLASS[i].item()).mean() for c, _ in results]) for i in range(len(SITUATIONS))]
+            print(" " * 11, "right answer:", "  ".join(f"{s} {x:.0%}" for s, x in zip(SITUATIONS, by)))
+        if name == FINAL:
+            torch.save({"net": nets[0].state_dict(), "limit": limits[0]}, ROOT / "build/net.pt")

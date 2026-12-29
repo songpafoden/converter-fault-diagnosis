@@ -18,7 +18,7 @@ const SITUATIONS = [
 const PARTS = ["Healthy", ...SITUATIONS.slice(0, 6).map((s) => s.name)];
 const CODES = ["", "Over-current", "Over-voltage", "Capacitor over-voltage", "Capacitor imbalance", "Current does not follow", "Grid voltage out of range"];
 
-let module, model, seed = 1, ticket = 0;
+let module, model, unit = {}, seed = 1, ticket = 0;
 const now = () => SITUATIONS[$("situation").value];
 
 function showSettings() {
@@ -43,8 +43,14 @@ function settings() {
   return {
     fault: s.fault, t_fault: T_EVENT, severity: s.amount ? $("amount").value / 100 : 0.5,
     R, R_new: s.load ? (R > 300 ? 200 : 400) : 0, v_line: 3.8 * $("grid").value, v_new: s.dip ? 0.9 : 1,
-    noise_i: 0.05 * noise, noise_v: 0.5 * noise, seed,
+    noise_i: 0.05 * noise, noise_v: 0.5 * noise, seed, ...unit,
   };
+}
+
+// Parts and sensors differ a little from one converter to the next. Same ranges as cases.py.
+function newUnit() {
+  seed++;
+  unit = Object.fromEntries(Object.entries(model.spread).map(([k, v]) => [k, (k[0] === "o" ? 0 : 1) + v * (2 * Math.random() - 1)]));
 }
 
 const after = (t) => (t < T_EVENT ? "before anything happened" : `after ${((t - T_EVENT) * 1000).toFixed(1)} ms`);
@@ -52,13 +58,17 @@ const mark = (good, text) => `<span class="${good ? "ok" : "no"}">${good ? "✓"
 
 function verdict(r) {
   const s = now(), broken = s.fault > 0;
+  if (r.rule && r.rule.t < T_EVENT) {
+    $("verdict").innerHTML = `<div class="card"><span class="muted">Six protection rules</span><strong>Code ${r.rule.code}: ${CODES[r.rule.code]}</strong>${mark(false, "Stopped during start-up")} <span class="muted">Nothing was broken yet. The two capacitors of this converter differ, so they did not charge evenly. Try another converter.</span></div>`;
+    return;
+  }
   const rule = r.rule
     ? `<strong>Code ${r.rule.code}: ${CODES[r.rule.code]}</strong>${mark(broken, broken ? "Stopped the converter" : "False alarm")} <span class="muted">${after(r.rule.t)}. The code does not name the part.</span>`
     : `<strong>No code</strong>${mark(!broken, broken ? "Missed the fault" : "Right, nothing is broken")}`;
   const right = r.alarm && r.alarm.fault === s.fault && r.alarm.t >= T_EVENT;
   const net = r.alarm
     ? `<strong>${PARTS[r.alarm.fault]}</strong>${mark(right, right ? "Right part" : broken ? "Wrong part" : "False alarm")} <span class="muted">${after(r.alarm.t)}</span>`
-    : `<strong>No alarm</strong>${mark(!broken, broken ? "Missed the fault" : "Right, nothing is broken")}`;
+    : `<strong>No alarm</strong>${mark(!broken, broken ? "Missed the fault" : "Right, nothing is broken")}${s.fault === 6 ? ' <span class="muted">A 20-second health check finds this one, see below.</span>' : ""}`;
   $("verdict").innerHTML = [["What really happened", `<strong>${s.name}</strong><span class="muted">at ${T_EVENT * 1000} ms</span>`], ["Six protection rules", rule], ["Neural network", net]]
     .map(([title, body]) => `<div class="card"><span class="muted">${title}</span>${body}</div>`).join("");
 }
@@ -98,9 +108,11 @@ function chart(box, d, series, unit, events) {
 let shown;
 function draw() {
   const { d, r } = shown;
-  const events = [{ name: now().fault ? "Fault" : now().load || now().dip ? "Change" : null, t: T_EVENT }, r.rule && { name: "Rules stop the converter", t: r.rule.t }, r.alarm && { name: "Network names the part", t: r.alarm.t }].filter((e) => e?.name);
+  const started = !(r.rule && r.rule.t < T_EVENT);
+  const events = !started ? [] : [{ name: now().fault ? "Fault" : now().load || now().dip ? "Change" : null, t: T_EVENT }, r.rule && { name: "Rules stop the converter", t: r.rule.t }, r.alarm && { name: "Network names the part", t: r.alarm.t }].filter((e) => e?.name);
   chart($("currents"), d, [{ name: "A", y: d.m_ia, color: "var(--s1)" }, { name: "B", y: d.m_ib, color: "var(--s2)" }], "A", events);
   chart($("caps"), d, [{ name: "upper", y: d.m_vup, color: "var(--s1)" }, { name: "lower", y: d.m_vdc.map((v, i) => v - d.m_vup[i]), color: "var(--s2)" }], "V", events);
+  $("sure").closest("section").hidden = !started;
   const at = r.alarm ? r.steps.find((s) => s.t >= r.alarm.t) : r.steps.at(-1);
   $("sureWhen").textContent = `At ${(at.t * 1000).toFixed(0)} ms, ${r.alarm ? "when it raised the alarm" : "the end of the run"}. It speaks up only when it is at least ${model.limit * 100} % sure three times in a row.`;
   $("sure").innerHTML = at.p.map((p, k) => `<tr><th scope="row">${PARTS[k]}</th><td><div class="bar" style="width:${p * 100}%"></div></td><td>${(p * 100).toFixed(p > 0.0005 && p < 0.9995 ? 1 : 0)} %</td></tr>`).join("");
@@ -126,7 +138,7 @@ $("situation").innerHTML = SITUATIONS.map((s, k) => `<option value="${k}">${s.na
 $("situation").addEventListener("change", pickSituation);
 $("form").addEventListener("input", showSettings);
 $("form").addEventListener("change", go);
-$("form").addEventListener("submit", (e) => { e.preventDefault(); seed++; go(); });
+$("form").addEventListener("submit", (e) => { e.preventDefault(); if (model) newUnit(); go(); });
 let width = innerWidth;
 addEventListener("resize", () => { if (shown && innerWidth !== width) { width = innerWidth; draw(); } });
 pickSituation();

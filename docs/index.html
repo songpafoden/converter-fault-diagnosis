@@ -52,8 +52,8 @@ a { color: var(--s1); }
   <div id="amountBox"><label for="amount"><span id="amountName"></span><output id="amountOut" for="amount"></output></label><input id="amount" type="range"></div>
   <div><label for="load">Load <output id="loadOut" for="load"></output></label><input id="load" type="range" min="150" max="600" step="10" value="250"></div>
   <div><label for="grid">Grid voltage <output id="gridOut" for="grid"></output></label><input id="grid" type="range" min="92" max="108" value="100"></div>
-  <div><label for="noise">Sensor noise <output id="noiseOut" for="noise"></output></label><input id="noise" type="range" min="1" max="2" step="0.5" value="1"></div>
-  <div><button>Run again with new noise</button></div>
+  <div><label for="noise">Sensor noise <output id="noiseOut" for="noise"></output></label><input id="noise" type="range" min="1" max="3" step="0.5" value="1"></div>
+  <div><button>Try another converter</button></div>
 </form>
 
 <div id="verdict" aria-live="polite"><p class="card">Loading the simulator…</p></div>
@@ -79,7 +79,9 @@ a { color: var(--s1); }
   <ul>
     <li>The controller is C code for a three-phase Vienna rectifier. It is compiled, unchanged, to run in your browser together with the simulated power circuit.</li>
     <li>The network has 13,575 parameters. It never sees the menu above, only the six sensor values.</li>
-    <li>In 900 random test cases it named the right part in 88 % of the faults, the rules in 48 %. A worn capacitor is its weak spot: it finds about one in three.</li>
+    <li>In 900 random test cases it named the right part in 85 % of the faults, the rules in 48 %. It is close to 100 % on five faults, but misses most worn capacitors.</li>
+    <li>For the worn capacitor there is a slower health check. It averages for 20 seconds and compares with a first measurement. It found 39 of 40 worn capacitors, with 1 false alarm in 40 good ones. It is too slow to run on this page.</li>
+    <li>Each click on the button builds another converter: parts differ by up to 10 %, sensors by up to 1 %.</li>
     <li>Everything is simulation. Nothing was measured on real hardware.</li>
   </ul>
 </section>

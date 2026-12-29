@@ -18,26 +18,41 @@ Then open http://localhost:8000. Opening `index.html` by double click does not w
 
 ## 📊 Result
 
-| Test (900 cases each) | Rules: right part | Network: right part | Rules: false alarms | Network: false alarms |
+| Test | Rules: right part | Network: right part | Rules: false alarms | Network: false alarms |
 |---|---|---|---|---|
-| Normal conditions | 48 % | **88 %** | 0 % | 0 % |
-| Whole operating range, noise x2 | 51 % | **89 %** | 0 % | 0.2 % |
-| Loads and grid voltages never trained | 49 % | **88 %** | 0 % | 0.6 % |
+| Every converter identical, normal conditions | 48 % | **85 %** | 0 % | 0 % |
+| Whole operating range, noise 2x | 51 % | **86 %** | 0 % | 0 % |
+| Loads and grid voltages never trained | 49 % | **86 %** | 0 % | 0.4 % |
+| Every converter different, noise 1x to 3x | 52 % | **86 %** | 0 % * | 0.2 % |
+| 1.5x the difference used in training, noise 2x | 53 % | **85 %** | 0 % * | 0 % |
 
-Network numbers are the average of three trainings (86 to 90 %). It has 13,575 parameters and sees only the six sensor values, sampled at 20 kHz.
+Network numbers are the average of three trainings. It has 13,575 parameters and sees only the six sensor values, sampled at 20 kHz.
 
-- It names five of the six faults almost every time.
-- The sixth, a worn capacitor, is found in only about a third of the cases (32 of 100 in the first training). The signal is close to the noise.
-- It needs about 14 ms. The rules often stop the converter in 1 to 4 ms, so the network **explains** a fault and does not replace the protection.
+\* Not counted here: the rules stopped 72 of 900 and 231 of 900 converters **during start-up**, almost always with code 4, before any fault. See below.
 
-## 🔍 What went wrong first
+- The network names five of the six faults almost every time, after about 14 ms.
+- It misses most worn capacitors (5 to 19 % found). A separate health check finds them.
+- The rules often stop the converter in 1 to 4 ms. The network **explains** a fault and does not replace the protection.
 
-The first network scored 92 to 95 % on normal conditions, but raised false alarms in **up to 23 %** of the cases outside its training range.
+### Health check for the capacitors
 
-1. **Noise.** Doubling only the noise gave 22 false alarms in 60 healthy runs. Training now mixes noise from 1x to 3x.
-2. **Light load.** One of three networks still failed. At 600 ohm it called 19 of 20 healthy runs "switch never turns on", because a light load also keeps the current near zero for longer. Training now covers 150 to 600 ohm, not only 180 to 400.
+`capacitor.py` looks at the 180 Hz part of the total voltage. It cancels when both capacitors are equal, and a rest stays when one is worn. The result is compared with a first measurement when the converter was new.
 
-The price is a lower score on worn capacitors. After each change I scored on new random cases, not on the ones that showed the problem.
+| Averaged over | Typical error of the capacity | Worn capacitors found | False alarms |
+|---|---|---|---|
+| 2 s | 10.8 % | 14 of 40 | 0 of 40 |
+| 5 s | 6.5 % | 36 of 40 | 1 of 40 |
+| 10 s | 5.0 % | 37 of 40 | 1 of 40 |
+| 20 s | 3.2 % | **39 of 40** | 1 of 40 |
+
+Capacitors wear over years, so 20 seconds is no problem.
+
+## 🔍 What went wrong on the way
+
+1. **False alarms outside the training range.** The first network scored 92 to 95 % on normal conditions, but raised false alarms in up to 23 % of the cases outside its range. Doubling only the noise gave 22 false alarms in 60 healthy runs. At 600 ohm it called 19 of 20 healthy runs "switch never turns on", because a light load also keeps the current near zero for longer. Training now covers 150 to 600 ohm and noise from 1x to 3x. On 279 healthy converters at noise 3x, false alarms went from 36 to 2.
+2. **Every converter was identical.** Real parts differ. Now each case has its own inductors, capacitors (up to 10 % off) and sensors (up to 1 % off, plus an offset).
+3. **More data did not help.** I trained with 100, 400 and 1,200 converters per situation. Five faults were already near 100 %, and the worn capacitor stayed at 4 to 16 %. The signal is hidden in the noise within 40 ms. Knowing the circuit helped where more data did not, and that became the health check.
+4. **Good converters that do not start.** When the two capacitors differ by more than about 12 %, they charge unevenly. The balancing control needs about 0.1 s to fix that, but rule 4 stops the converter first. In the simulation 8 % of the good converters never start. Starting rule 4 later would probably fix it. I have not tested that yet.
 
 ## ⚡ What each fault looks like
 
@@ -77,8 +92,10 @@ The rules were made to stop the converter, not to find the broken part. That is 
 | `check_rules.py` | Repeats the PSIM fault tests of the note |
 | `cases.py` | Random operating conditions, shared by the rules and the AI |
 | `score_rules.py` | Measures the rule table above |
-| `dataset.py` | Simulates 7,200 cases and saves the sensor signals |
-| `train.py` | Trains the network three times and compares it with the rules |
+| `dataset.py` | Simulates 20,700 cases and saves the sensor signals |
+| `train.py` | Trains with little and much data, three times each, and compares with the rules |
+| `check_noise.py` | Counts false alarms on 300 healthy converters at noise 3x |
+| `capacitor.py` | Health check for the capacitors |
 | `export_web.py` | Compiles the simulator to WebAssembly and saves the network for the browser |
 | `check_web.py` | Compares the browser version with Python on 72 cases (needs Node) |
 | `docs/` | The demo page |
@@ -94,21 +111,23 @@ python -m venv .venv
 .venv\Scripts\python score_rules.py
 .venv\Scripts\python dataset.py
 .venv\Scripts\python train.py
+.venv\Scripts\python check_noise.py
+.venv\Scripts\python capacitor.py
 .venv\Scripts\python export_web.py
 .venv\Scripts\python check_web.py
 ```
 
-The first build takes about a minute. No PSIM and no separate C compiler are needed. On my 12-thread PC, `dataset.py` takes about 4.5 minutes, and `train.py` about 30 seconds with an RTX 5060 Ti.
+The first build takes about a minute. No PSIM and no separate C compiler are needed. On my 12-thread PC, `dataset.py` takes about 13 minutes, `capacitor.py` 3 minutes, and `train.py` about 4 minutes with an RTX 5060 Ti.
 
 ## ⚠️ Limits
 
 - Everything is simulation. Nothing here was measured on hardware.
 - Diodes, switches and inductors are ideal, and the sensors have no delay. Real inductors saturate, so real fault currents would differ.
-- With noise 3x my assumption, the network raised a false alarm in 12 of 150 healthy runs (8 %). At 2x it was 1 of 150. The demo stops at 2x.
+- The health check sees only a difference between the two capacitors. If both wear equally, it is blind. It was tested on 40 converters, with a steady load during each measurement.
 - The network was trained and tested on the same simulator. A real converter would need new data.
 - I tried one kind of network only, and did not compare it with simpler models.
 - High grid voltage (above 1.08x) with a very light load is not tested, because the start-up charge already stops the converter there.
-- The noise (0.05 A, 0.5 V) and the ranges in `cases.py` are my assumptions.
+- The noise (0.05 A, 0.5 V) and the ranges and part differences in `cases.py` are my assumptions.
 - The note does not say how rule 5 measures the current error. I used the length of the dq error.
 - Sensor and switch faults are only in phase A, and only one fault happens at a time.
 - The circuit and numbers come from my public study notes only.
