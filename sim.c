@@ -10,8 +10,11 @@
 #include <string.h>
 #include <math.h>
 #include "vienna_rectifier.c"
+#include "tolerant.h"
 
-enum { NONE, IA_ZERO, VAB_ZERO, VUP_GAIN, SA_OPEN, SA_SHORT, CUP_LOSS };
+enum { NONE, IA_ZERO, VAB_ZERO, VUP_GAIN, SA_OPEN, SA_SHORT, CUP_LOSS,
+       IB_ZERO, VBC_ZERO, VDC_GAIN, SB_OPEN, SC_OPEN, SB_SHORT, SC_SHORT, CLOW_LOSS,
+       IA_GAIN, IB_GAIN };
 
 /* Normal random number (mean 0, deviation 1). Own generator, so a seed gives the same run everywhere. */
 static unsigned long long rng = 1;
@@ -49,23 +52,27 @@ static double R_up = 0.0;               /* extra load on the upper capacitor, 0 
 static double fault = NONE, t_fault = 0.5, severity = 0.5;
 static double t_rec = 0.0, rec_step = 1; /* record from t_rec, every rec_step microseconds */
 static double substeps = 10;
-static double R_new = 0.0, v_new = 1.0; /* not faults: from t_fault, a new load (ohm) and a grid voltage factor */
+static double R_new = 0.0, v_new = 1.0, t_event = -1.0; /* not faults: a new load (ohm) and a grid voltage factor. t_event -1 = at t_fault */
+/* A real grid is not a clean sine: 5th and 7th harmonic (share of the voltage, angle) and unequal phases B and C */
+static double h5 = 0.0, h7 = 0.0, p5 = 0.0, p7 = 0.0, k_eb = 1.0, k_ec = 1.0;
 static double noise_i = 0.0, noise_v = 0.0, seed = 1; /* sensor noise, standard deviation in A and V */
 /* How this one converter differs from the drawing. Factors for the parts, gain and offset for the sensors
    in the order vab, vbc, ia, ib, vdc, vup. */
 static double k_L[3] = {1, 1, 1}, k_up = 1.0, k_low = 1.0;
 static double gain[6] = {1, 1, 1, 1, 1, 1}, off[6] = {0};
 static double protection = 0;           /* 1 = the fault checks may turn all switches off */
+static double tolerant = 0;             /* 1 = calculate the current when its sensor dies, see tolerant.h */
 static struct { const char *name; double *p; } arg[] = {
     {"t_end",&t_end}, {"v_line",&v_line}, {"freq",&freq}, {"L",&L}, {"C",&C}, {"R",&R}, {"R_up",&R_up},
     {"fault",&fault}, {"t_fault",&t_fault}, {"severity",&severity},
     {"t_rec",&t_rec}, {"rec_step",&rec_step}, {"substeps",&substeps},
-    {"R_new",&R_new}, {"v_new",&v_new}, {"noise_i",&noise_i}, {"noise_v",&noise_v}, {"seed",&seed},
-    {"protection",&protection},
+    {"R_new",&R_new}, {"v_new",&v_new}, {"t_event",&t_event},
+    {"h5",&h5}, {"h7",&h7}, {"p5",&p5}, {"p7",&p7}, {"k_eb",&k_eb}, {"k_ec",&k_ec}, {"noise_i",&noise_i}, {"noise_v",&noise_v}, {"seed",&seed},
+    {"protection",&protection}, {"tolerant",&tolerant},
     {"k_La",&k_L[0]}, {"k_Lb",&k_L[1]}, {"k_Lc",&k_L[2]}, {"k_up",&k_up}, {"k_low",&k_low},
     {"g0",&gain[0]}, {"g1",&gain[1]}, {"g2",&gain[2]}, {"g3",&gain[3]}, {"g4",&gain[4]}, {"g5",&gain[5]},
     {"o0",&off[0]}, {"o1",&off[1]}, {"o2",&off[2]}, {"o3",&off[3]}, {"o4",&off[4]}, {"o5",&off[5]} };
-enum { N_ARG = sizeof arg / sizeof arg[0], N_SIG = 15 };
+enum { N_ARG = sizeof arg / sizeof arg[0], N_SIG = 18 };
 
 static void record(const float *r);
 
@@ -76,7 +83,7 @@ static int simulate(void)
        diodes when the current is zero, and costs about 0.3 % of the power. */
     const double R_OFF = 20000.0, CTRL = 1e-6, PI = 3.14159265358979;
 
-    double i[3] = {0}, v_up = 0.0, v_low = 0.0, in[6], out[40];
+    double i[3] = {0}, v_up = 0.0, v_low = 0.0, in[6], out[40] = {0};
     double C_up = C * k_up, C_low = C * k_low, dt = CTRL / (int)substeps, vp = v_line * sqrt(2.0 / 3.0);
     rng = 88172645463325252ULL ^ ((unsigned long long)seed * 2654435761ULL);
     for (int k = 0; k < 20; k++) uniform();
@@ -86,9 +93,13 @@ static int simulate(void)
     for (long n = 0; n < steps; n++) {
         double t = n * CTRL, e[3], w = 2 * PI * freq * t;
         int bad = (t >= t_fault) ? (int)fault : NONE;
-        double amp = t >= t_fault ? vp * v_new : vp;
-        if (t >= t_fault && R_new > 0.0) R = R_new;
+        int event = t >= (t_event < 0.0 ? t_fault : t_event);
+        double amp = event ? vp * v_new : vp;
+        if (event && R_new > 0.0) R = R_new;
         for (int k = 0; k < 3; k++) e[k] = amp * sin(w - k * 2 * PI / 3);
+        if (h5 > 0.0 || h7 > 0.0)
+            for (int k = 0; k < 3; k++) e[k] += amp * (h5 * sin(5 * (w - k * 2 * PI / 3) + p5) + h7 * sin(7 * (w - k * 2 * PI / 3) + p7));
+        e[1] *= k_eb; e[2] *= k_ec;
 
         /* what the sensors tell the controller */
         in[0] = e[0] - e[1]; in[1] = e[1] - e[2];
@@ -97,8 +108,14 @@ static int simulate(void)
         if (bad == IA_ZERO)  in[2] = 0.0;
         if (bad == VAB_ZERO) in[0] = 0.0;
         if (bad == VUP_GAIN) in[5] *= severity;
+        if (bad == IB_ZERO)  in[3] = 0.0;
+        if (bad == IA_GAIN)  in[2] *= severity;
+        if (bad == IB_GAIN)  in[3] *= severity;
+        if (bad == VBC_ZERO) in[1] = 0.0;
+        if (bad == VDC_GAIN) in[4] *= severity;
         if (noise_i > 0.0) { in[2] += noise_i * gauss(); in[3] += noise_i * gauss(); }
         if (noise_v > 0.0) { in[0] += noise_v * gauss(); in[1] += noise_v * gauss(); in[4] += noise_v * gauss(); in[5] += noise_v * gauss(); }
+        if (tolerant && !code) tolerate(t, CTRL, in, out);
         SimulationStep(t, CTRL, in, out, &err, msg, &user, 0, NULL);
 
         /* The checks start with the control: at 0.05 s, after the capacitors have charged */
@@ -109,11 +126,17 @@ static int simulate(void)
         if (code) on[0] = on[1] = on[2] = 0;
         if (bad == SA_OPEN)  on[0] = 0;
         if (bad == SA_SHORT) on[0] = 1;
+        if (bad == SB_OPEN)  on[1] = 0;
+        if (bad == SC_OPEN)  on[2] = 0;
+        if (bad == SB_SHORT) on[1] = 1;
+        if (bad == SC_SHORT) on[2] = 1;
         if (bad == CUP_LOSS) C_up = C * k_up * severity;
+        if (bad == CLOW_LOSS) C_low = C * k_low * severity;
 
         if (t >= t_rec && n % (int)rec_step == 0) {
             float r[N_SIG] = { (float)t, (float)in[0], (float)in[1], (float)in[2], (float)in[3], (float)in[4], (float)in[5],
-                            (float)e[0], (float)i[0], (float)i[1], (float)i[2], (float)v_up, (float)v_low, (float)out[3], (float)code };
+                            (float)e[0], (float)i[0], (float)i[1], (float)i[2], (float)v_up, (float)v_low, (float)out[3], (float)code,
+                            (float)tol_i[0], (float)tol_dead, (float)tol_i[1] };
             record(r);
         }
 

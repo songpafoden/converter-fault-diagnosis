@@ -1,5 +1,5 @@
 """Train a small network on the sensor signals and compare it with the six rules on the same cases."""
-import sys, time
+import os, sys, time
 import numpy as np
 import torch
 from torch import nn
@@ -8,7 +8,7 @@ from dataset import DT, T0
 from score_rules import summarize
 from sim import FAULTS, ROOT
 
-W = 800          # window: 40 ms, a bit more than two grid cycles
+W = int(os.environ.get("WINDOW", 800))   # 800 = 40 ms, a bit more than two grid cycles. Other sizes: train_all.py only
 STRIDE = 100     # a new decision every 5 ms
 AGREE = 3        # alarm only when three decisions in a row name the same fault
 # name: (training set, cases per situation, validation set, noise added on top up to this factor)
@@ -25,11 +25,12 @@ CLASS = torch.tensor([0 if s in NORMAL else FAULTS.index(s) for s in SITUATIONS]
 
 
 class Net(nn.Module):
-    def __init__(self):
+    def __init__(self, classes=len(FAULTS), width=1):
         super().__init__()
         def block(a, b, k, s): return [nn.Conv1d(a, b, k, s, k // 2), nn.BatchNorm1d(b), nn.ReLU()]
-        self.body = nn.Sequential(*block(7, 16, 9, 4), *block(16, 32, 7, 4), *block(32, 32, 5, 2), *block(32, 32, 3, 1))
-        self.head = nn.Linear(64, len(FAULTS))
+        self.body = nn.Sequential(*block(7, 16 * width, 9, 4), *block(16 * width, 32 * width, 7, 4),
+                                  *block(32 * width, 32 * width, 5, 2), *block(32 * width, 32 * width, 3, 1))
+        self.head = nn.Linear(64 * width, classes)
 
     def forward(self, x):
         h = self.body(x)
@@ -45,6 +46,7 @@ def load(name, per_situation=None):
     keep &= np.arange(len(keep)) % size < (per_situation or size)
     d = {k: v[keep] for k, v in d.items()}
     d["x"] = torch.tensor(d["x"], device=DEV)
+    d["truth"] = CLASS.numpy()[d["situation"]]
     return d
 
 
@@ -70,7 +72,7 @@ def fit(d, seed, max_noise, steps=3000, batch=512):
     net = Net().to(DEV)
     opt = torch.optim.AdamW(net.parameters(), 3e-3, weight_decay=1e-3)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, 6e-3, steps)
-    label = CLASS[torch.tensor(d["situation"])].to(DEV)
+    label = torch.tensor(d["truth"], device=DEV)
     fault_at = torch.tensor(np.ceil((d["t_fault"] - T0) / DT), device=DEV).long()
     last = d["x"].shape[2]
     for _ in range(steps):
@@ -110,7 +112,7 @@ def first_alarm(p, times, limit):
 def score(d, code, t):
     """Shares of faults detected, false alarms, and faults named correctly. An early alarm is a false alarm.
     False alarms are a share of all cases, the other two are shares of the faults."""
-    truth, early = CLASS.numpy()[d["situation"]], t < d["t_fault"]
+    truth, early = d["truth"], t < d["t_fault"]
     fault = truth > 0
     return ((code > 0) & ~early)[fault].mean(), ((code > 0) & (~fault | early)).mean(), ((code == truth) & ~early)[fault].mean()
 
