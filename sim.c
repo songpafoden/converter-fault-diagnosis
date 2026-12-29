@@ -1,0 +1,165 @@
+/* Vienna rectifier power circuit, run by the unchanged PSIM controller.
+
+   grid -> L -> node x -> upper diode (x->P), lower diode (N->x), bidirectional switch (x<->M)
+   Voltages are measured from M, the middle of the two capacitors.
+
+   One process runs one case, because the controller keeps its state in static variables.
+   Usage: sim out.bin [name=value ...]   (the names are in the table in main) */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "vienna_rectifier.c"
+
+enum { NONE, IA_ZERO, VAB_ZERO, VUP_GAIN, SA_OPEN, SA_SHORT, CUP_LOSS };
+
+/* Normal random number (mean 0, deviation 1). Own generator, so a seed gives the same run everywhere. */
+static unsigned long long rng = 1;
+static double uniform(void)
+{
+    rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+    return ((rng >> 11) + 1) / 9007199254740994.0;
+}
+static double gauss(void) { return sqrt(-2.0 * log(uniform())) * cos(6.283185307 * uniform()); }
+
+/* The six checks of 04-protection.md in power-electronics-study. Uses only what the DSP can see:
+   the sensor values and the controller's own signals. Returns the fault code, 0 = no fault.
+   The note does not say how the current error is measured. Here it is the length of the dq error. */
+static int protect(const double *in, const double *out)
+{
+    static double wait4 = 0.0, wait5 = 0.0, wait6 = 0.0;
+    const double US = 1e-6;
+    double ic = -in[2] - in[3], up = in[5], low = in[4] - in[5];
+    double grid = hypot(out[10], out[11]) / 311.13;
+    wait4 = fabs(up - low) > 40.0             ? wait4 + US : 0.0;
+    wait5 = hypot(out[21], out[22]) > 2.0     ? wait5 + US : 0.0;
+    wait6 = (grid < 0.80 || grid > 1.15)      ? wait6 + US : 0.0;
+    if (fabs(in[2]) > 15.0 || fabs(in[3]) > 15.0 || fabs(ic) > 15.0) return 1;
+    if (in[4] > 780.0) return 2;
+    if (up > 420.0 || low > 420.0) return 3;
+    if (wait4 > 1e-3) return 4;
+    if (wait5 > 3e-3) return 5;
+    if (wait6 > 3e-3) return 6;
+    return 0;
+}
+
+/* defaults = the circuit described in vienna_rectifier.c */
+static double t_end = 0.8, v_line = 380.0, freq = 60.0, L = 0.005, C = 0.002, R = 245.0;
+static double R_up = 0.0;               /* extra load on the upper capacitor, 0 = none */
+static double fault = NONE, t_fault = 0.5, severity = 0.5;
+static double t_rec = 0.0, rec_step = 1; /* record from t_rec, every rec_step microseconds */
+static double substeps = 10;
+static double R_new = 0.0, v_new = 1.0; /* not faults: from t_fault, a new load (ohm) and a grid voltage factor */
+static double noise_i = 0.0, noise_v = 0.0, seed = 1; /* sensor noise, standard deviation in A and V */
+static double protection = 0;           /* 1 = the fault checks may turn all switches off */
+static struct { const char *name; double *p; } arg[] = {
+    {"t_end",&t_end}, {"v_line",&v_line}, {"freq",&freq}, {"L",&L}, {"C",&C}, {"R",&R}, {"R_up",&R_up},
+    {"fault",&fault}, {"t_fault",&t_fault}, {"severity",&severity},
+    {"t_rec",&t_rec}, {"rec_step",&rec_step}, {"substeps",&substeps},
+    {"R_new",&R_new}, {"v_new",&v_new}, {"noise_i",&noise_i}, {"noise_v",&noise_v}, {"seed",&seed},
+    {"protection",&protection} };
+enum { N_ARG = sizeof arg / sizeof arg[0], N_SIG = 15 };
+
+static void record(const float *r);
+
+/* Run one case with the settings above. Returns 0, or 3 when the numbers blow up. */
+static int simulate(void)
+{
+    /* The switch leaks through R_OFF when it is off. This lets node x float between the
+       diodes when the current is zero, and costs about 0.3 % of the power. */
+    const double R_OFF = 20000.0, CTRL = 1e-6, PI = 3.14159265358979;
+
+    double i[3] = {0}, v_up = 0.0, v_low = 0.0, in[6], out[40];
+    double C_up = C, dt = CTRL / (int)substeps, vp = v_line * sqrt(2.0 / 3.0);
+    rng = 88172645463325252ULL ^ ((unsigned long long)seed * 2654435761ULL);
+    for (int k = 0; k < 20; k++) uniform();
+    long steps = lround(t_end / CTRL);
+    int code = 0, err = 0; char msg[256] = ""; void *user = NULL;
+
+    for (long n = 0; n < steps; n++) {
+        double t = n * CTRL, e[3], w = 2 * PI * freq * t;
+        int bad = (t >= t_fault) ? (int)fault : NONE;
+        double amp = t >= t_fault ? vp * v_new : vp;
+        if (t >= t_fault && R_new > 0.0) R = R_new;
+        for (int k = 0; k < 3; k++) e[k] = amp * sin(w - k * 2 * PI / 3);
+
+        /* what the sensors tell the controller */
+        in[0] = e[0] - e[1]; in[1] = e[1] - e[2];
+        in[2] = i[0]; in[3] = i[1]; in[4] = v_up + v_low; in[5] = v_up;
+        if (bad == IA_ZERO)  in[2] = 0.0;
+        if (bad == VAB_ZERO) in[0] = 0.0;
+        if (bad == VUP_GAIN) in[5] *= severity;
+        if (noise_i > 0.0) { in[2] += noise_i * gauss(); in[3] += noise_i * gauss(); }
+        if (noise_v > 0.0) { in[0] += noise_v * gauss(); in[1] += noise_v * gauss(); in[4] += noise_v * gauss(); in[5] += noise_v * gauss(); }
+        SimulationStep(t, CTRL, in, out, &err, msg, &user, 0, NULL);
+
+        /* The checks start with the control: at 0.05 s, after the capacitors have charged */
+        if (protection && !code && t >= 0.05) code = protect(in, out);
+
+        /* what the switches really do */
+        int on[3] = { out[0] > 0.5, out[1] > 0.5, out[2] > 0.5 };
+        if (code) on[0] = on[1] = on[2] = 0;
+        if (bad == SA_OPEN)  on[0] = 0;
+        if (bad == SA_SHORT) on[0] = 1;
+        if (bad == CUP_LOSS) C_up = C * severity;
+
+        if (t >= t_rec && n % (int)rec_step == 0) {
+            float r[N_SIG] = { (float)t, (float)in[0], (float)in[1], (float)in[2], (float)in[3], (float)in[4], (float)in[5],
+                            (float)e[0], (float)i[0], (float)i[1], (float)i[2], (float)v_up, (float)v_low, (float)out[3], (float)code };
+            record(r);
+        }
+
+        for (int s = 0; s < (int)substeps; s++) {
+            double x[3], i_p = 0.0, i_n = 0.0, v_m;
+            for (int k = 0; k < 3; k++) {
+                x[k] = on[k] ? 0.0 : i[k] * R_OFF;
+                if (x[k] > v_up)        { x[k] = v_up;   i_p += i[k] - v_up / R_OFF; }
+                else if (x[k] < -v_low) { x[k] = -v_low; i_n -= i[k] + v_low / R_OFF; }
+            }
+            v_m = -(x[0] + x[1] + x[2]) / 3.0;    /* M seen from the grid neutral: the currents add up to 0 */
+            for (int k = 0; k < 3; k++) i[k] += (e[k] - x[k] - v_m) / L * dt;
+            double i_load = (v_up + v_low) / R, i_extra = R_up > 0.0 ? v_up / R_up : 0.0;
+            v_up  += (i_p - i_load - i_extra) / C_up * dt;
+            v_low += (i_n - i_load) / C * dt;
+        }
+        if (!isfinite(i[0]) || !isfinite(v_up)) return 3;
+    }
+    return 0;
+}
+
+#ifdef WEB
+/* Browser version: JavaScript sets the parameters, calls run once, and reads the records.
+   A new case needs a new instance of the module, for the same reason as one process per case. */
+#define EXPORT(name) __attribute__((export_name(#name)))
+static float records[N_SIG * 6000];
+static int n_records = 0;
+static void record(const float *r) { if (n_records < 6000) memcpy(records + N_SIG * n_records++, r, sizeof(float) * N_SIG); }
+EXPORT(param_name) const char *param_name(int k) { return k < N_ARG ? arg[k].name : NULL; }
+EXPORT(param_set) void param_set(int k, double v) { *arg[k].p = v; }
+EXPORT(records_ptr) const float *records_ptr(void) { return records; }
+EXPORT(run) int run(void) { int bad = simulate(); return bad ? -bad : n_records; }
+#else
+static FILE *f;
+static void record(const float *r) { fwrite(r, sizeof(float), N_SIG, f); }
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) { fprintf(stderr, "usage: sim out.bin [name=value ...]\n"); return 2; }
+    for (int a = 2; a < argc; a++) {
+        char *eq = strchr(argv[a], '='), *end;
+        int k = 0;
+        if (eq) for (*eq = 0; k < N_ARG && strcmp(argv[a], arg[k].name); k++) {}
+        if (!eq || k == N_ARG) { fprintf(stderr, "unknown argument: %s\n", argv[a]); return 2; }
+        *arg[k].p = strtod(eq + 1, &end);
+        if (end == eq + 1 || *end) { fprintf(stderr, "not a number: %s\n", eq + 1); return 2; }
+    }
+    if (substeps < 1 || rec_step < 1) { fprintf(stderr, "substeps and rec_step must be 1 or more\n"); return 2; }
+    f = fopen(argv[1], "wb");
+    if (!f) { perror(argv[1]); return 1; }
+
+    int bad = simulate();
+    if (bad) fprintf(stderr, "the simulation diverged\n");
+    if (fclose(f)) { perror(argv[1]); return 1; }
+    return bad;
+}
+#endif
