@@ -40,12 +40,16 @@ td { padding: 4px 0; } td:last-child { width: 4em; text-align: right; font-varia
 .bar { height: 12px; border-radius: 0 4px 4px 0; background: var(--s1); min-width: 1px; }
 ul { margin: 6px 0 0; padding-left: 1.2em; }
 a { color: var(--s1); }
+.wide { overflow-x: auto; margin-top: 8px; } .wide img { display: block; width: 100%; min-width: 620px; border-radius: 8px; }
+.next { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-top: 12px; }
+.next img { display: block; width: 100%; height: 150px; object-fit: contain; background: #fff; border-radius: 8px; margin-bottom: 8px; }
 </style>
 </head>
 <body>
 <main>
 <h1>Which part broke?</h1>
-<p class="muted">Break one part of a simulated power converter. Six protection rules and a small neural network see the same sensors. Who finds the cause?</p>
+<p>When a power converter fails, its protection stops it, but does not say what broke. This page looks for the broken part, so the repair can start in the right place.</p>
+<p class="muted">Break one part of a simulated converter. Six protection rules and a small neural network see the same sensors. Who finds the cause?</p>
 
 <form class="card" id="form">
   <div><label for="situation">What happens</label><select id="situation"></select></div>
@@ -58,6 +62,11 @@ a { color: var(--s1); }
 
 <div id="verdict" aria-live="polite"><p class="card">Loading the simulator…</p></div>
 
+<section class="card">
+  <h2>The circuit</h2>
+  <p class="muted">A Vienna rectifier turns three-phase 380 V AC into 700 V DC. The numbers show where the menu above can break it.</p>
+  <div class="wide"><img src="circuits/vienna-faults.svg" alt="Vienna rectifier. 1: current sensor of phase A. 2: grid voltage sensor. 3: sensor of the upper capacitor. 4 and 5: switch of phase A. 6: upper capacitor."></div>
+</section>
 <section class="card">
   <h2>Phase currents, as the sensors see them (A)</h2>
   <div class="legend"><span><i class="key" style="background:var(--s1)"></i>Phase A</span><span><i class="key" style="background:var(--s2)"></i>Phase B</span></div>
@@ -84,6 +93,16 @@ a { color: var(--s1); }
     <li>Each click on the button builds another converter: parts differ by up to 10 %, sensors by up to 1 %.</li>
     <li>Everything is simulation. Nothing was measured on real hardware.</li>
   </ul>
+</section>
+
+<section class="card">
+  <h2>Next circuits</h2>
+  <p class="muted">Plans, not working yet.</p>
+  <div class="next">
+    <div><a href="circuits/three-phase-2level.svg"><img src="circuits/three-phase-2level.svg" alt="Circuit of the three-phase 2-level rectifier"></a><strong>1. Three-phase 2-level rectifier</strong><p class="muted">Same grid, load and inductors, but six switches. Does the method carry over?</p></div>
+    <div><a href="circuits/boost-pfc.svg"><img src="circuits/boost-pfc.svg" alt="Circuit of the single-phase boost PFC"></a><strong>2. Single-phase boost PFC</strong><p class="muted">One switch and only three sensors. Is that enough to find the part?</p></div>
+    <div><a href="circuits/buck.svg"><img src="circuits/buck.svg" alt="Circuit of the buck converter"></a><strong>3. Buck converter</strong><p class="muted">Small enough to build. It could give the first measured data.</p></div>
+  </div>
 </section>
 </main>
 <script type="module" src="page.js"></script>

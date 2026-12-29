@@ -1,6 +1,8 @@
 # 🔧 Converter fault diagnosis
 
-Goal: tell **which part** of a power converter failed, from the waveforms its own sensors see.
+When a power converter fails, its protection stops it, but does not say what broke. If a current sensor dies, the screen may say "over-voltage", and the repair starts at the wrong part.
+
+This project tells **which part** failed, from the waveforms the converter's own sensors see. The goal is a shorter search for the cause.
 
 ![Demo page: one sensor fails, the rules report over-voltage, the network names the sensor](images/demo.png)
 
@@ -15,6 +17,12 @@ python -m http.server --directory docs
 ```
 
 Then open http://localhost:8000. Opening `index.html` by double click does not work, because browsers block loading files that way.
+
+## 🔌 The circuit
+
+A Vienna rectifier turns three-phase 380 V AC into 700 V DC. The numbers show where the simulator can break it.
+
+![Vienna rectifier with the places of the six faults](docs/circuits/vienna-faults.svg)
 
 ## 📊 Result
 
@@ -118,6 +126,18 @@ python -m venv .venv
 ```
 
 The first build takes about a minute. No PSIM and no separate C compiler are needed. On my 12-thread PC, `dataset.py` takes about 13 minutes, `capacitor.py` 3 minutes, and `train.py` about 4 minutes with an RTX 5060 Ti.
+
+## 🗺️ Next circuits
+
+Only the Vienna rectifier works today. These are plans, in this order:
+
+| | Circuit | Why this one | What exists | What is missing |
+|---|---|---|---|---|
+| ✅ | [Vienna rectifier](docs/circuits/vienna-faults.svg) | Three levels, only three switches | Everything on this page | Faults in phases B and C |
+| 1 | [Three-phase 2-level rectifier](docs/circuits/three-phase-2level.svg) | Same grid, load and inductors, but six switches: does the method carry over? | [Controller](https://github.com/songpafoden/power-electronics-study/blob/main/code/three_phase_2level.c) | Power circuit model, faults, training |
+| 2 | [Single-phase boost PFC](docs/circuits/boost-pfc.svg) | One switch and three sensors: is that enough to find the part? | [Controller](https://github.com/songpafoden/power-electronics-study/blob/main/code/single_phase_boost_pfc.c) | Power circuit model, faults, training |
+| 3 | [Buck converter](docs/circuits/buck.svg) | Small enough to build, so it could give the first **measured** data | [Controller](https://github.com/songpafoden/power-electronics-study/blob/main/code/converter_control.c) | Model, faults, training, a real board |
+| 4 | Three-level NPC inverter | [Measured fault data](https://dx.doi.org/10.21227/fqd8-sn15) from a laboratory is published (login needed) | Nothing yet | Controller, model, faults, training |
 
 ## ⚠️ Limits
 
