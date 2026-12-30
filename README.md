@@ -4,13 +4,13 @@ When a power converter fails, its protection stops it, but does not say what bro
 
 This project tells **which part** failed, from the waveforms the converter's own sensors see. The goal is a shorter search for the cause.
 
-For one fault it already goes further: when the current sensor of phase A dies, the converter **keeps running** on a calculated current.
+For one fault it already goes further: when the current sensor of phase A dies, the converter **keeps running** on a calculated current. For every fault it says **what to check first**, and it can say **"I do not know this fault"**.
 
-![Demo page: one sensor fails, the rules report over-voltage, the network names the sensor](images/demo.png)
+![Demo page: current sensor A is broken, the rules report over-voltage, the network names the sensor and the first check](images/demo.png)
 
 ## 🎮 Try it
 
-**[Open the demo](https://songpafoden.github.io/converter-fault-diagnosis/)**, pick a fault, and see who finds the cause.
+**[Open the demo](https://songpafoden.github.io/converter-fault-diagnosis/)**, click a part of the circuit to break it, and see who finds the cause. It knows all 16 faults, shows what to check first, and draws the waves of the healthy converter behind the broken one.
 
 The page runs the real controller code and the network inside your browser. There is no server and nothing to install. To run it on your own PC:
 
@@ -22,9 +22,9 @@ Then open http://localhost:8000. Opening `index.html` by double click does not w
 
 ## 🔌 The circuit
 
-A Vienna rectifier turns three-phase 380 V AC into 700 V DC. The numbers show where the simulator can break it.
+A Vienna rectifier turns three-phase 380 V AC into 700 V DC. The orange boxes are the parts the simulator can break.
 
-![Vienna rectifier with the places of the six faults](docs/circuits/vienna-faults.svg)
+![Vienna rectifier with the parts that can break](docs/circuits/vienna-faults.svg)
 
 ## 📊 Result
 
@@ -75,7 +75,13 @@ The controller knows the voltages and its own switch commands, so it can calcula
 - It never switched over by mistake in 364 cases without a sensor or switch fault (healthy, load step, grid dip, worn capacitor). With a wrong capacitor voltage sensor it did once in 93 cases, and with a switch that never turns on once in 93, for a short time.
 - Not solved: a dead grid voltage sensor and a shorted switch still stop the converter. With a switch that never turns on, 76 of 93 keep running with or without this, but the voltage can fall to 461 V.
 
-This runs in the simulator only. The demo page does not show it yet.
+**Harder conditions** (dirty grid, load steps, voltage dips): 186 of 186 kept running, and 0 of 191 without it.
+
+**The network must still find the dead sensor.** While the converter keeps running, the waves look different from every training case. A network that had never seen this found 0 to 6 % of the dead sensors. With 42,616 more training cases from converters that keep running, it finds **100 %**, after about 16 ms. The price: 88.6 % instead of 89.7 % right parts on converters without this function (averages of three trainings).
+
+On the way I found a mistake of my own: the simulator first recorded the calculated current in the place of the dead sensor, so the fault seemed to vanish. The tables on this page are not affected, because this function was off there.
+
+To see it, tick "Keep running on a calculated current" on the demo page. It is simulation only.
 
 ## 📈 More faults and more data
 
@@ -92,21 +98,74 @@ I simulated 182,400 cases to train on. 170,051 were usable, because the others s
 | 170,051 | **14,225** | 87.9 % | 87.0 % |
 | *Six rules* | - | *21.0 %* | *21.7 %* |
 
-Averages of three trainings. False alarms stayed below 0.1 %. The rules can name few of these 16 faults, because they were never made for that.
+Averages of three trainings with 20,000 steps. False alarms stayed below 0.1 %. The rules can name few of these 16 faults, because they were never made for that.
 
-- More data helped up to about 85,000 cases. Twice as much gave nothing more.
-- The small network is 54 times smaller and loses less than 2 points, so it is the one to try on a chip.
-- 12 of the 16 faults are named almost every time. Weak are current sensors that read wrong (80 to 87 % with the most data) and worn capacitors (19 to 33 %). The capacitors still need the health check above.
-- Looking at 80 ms instead of 40 ms gave 90.3 %, but I trained that only once.
+Then I trained four times longer (80,000 steps), and also with a longer look at the waves:
 
-The demo page still uses the first network with six faults.
+| Training cases | Network size | Looks at | Right part | Outside the training range |
+|---|---|---|---|---|
+| 85,093 | 773,137 numbers | 40 ms | 88.8 % | 88.4 % |
+| 170,051 | 773,137 | 40 ms | 90.0 % | 89.4 % |
+| 170,051 | 773,137 | 80 ms | **90.4 %** * | 89.8 % |
+| 170,051 | **14,225** | 40 ms | 87.9 % | 86.9 % |
+| 170,051 | **14,225** | 80 ms | 89.7 % | 88.7 % |
+
+\* Two trainings, all others three. False alarms: 0.11 % at most.
+
+- **More time alone does not help.** With 85,093 cases the large network got worse (89.7 to 88.8 %), a sign that it learned the cases by heart. With 170,051 cases it gained a little (89.6 to 90.0 %). The first three trainings with 40 ms ranged from 89.6 to 90.7 %, so differences of one point are partly luck.
+- **A longer look helps the small network most.** With 80 ms it is within one point of a network 54 times its size, so it is the one to try on a chip.
+- 12 of the 16 faults are named almost every time. Weak are current sensors that read wrong (84 to 88 % with 80 ms) and worn capacitors (29 to 38 %). The capacitors still need the health check above.
+
+## 🧰 What to check first
+
+A name alone does not repair anything. `repair.py` turns the network's answer into an order of checks: the best chance per minute goes first. For a dead current sensor it prints:
+
+```text
+1. Current sensor A (98%, 10 min). Compare the reading of phase A with a clamp meter.
+```
+
+1,635 converters that the protection had stopped, with the 16 faults and the hard conditions above:
+
+| Order of the checks | Average time to the broken part | 9 of 10 found within | First check was right |
+|---|---|---|---|
+| Quickest check first | 47 min | 100 min | 12 % |
+| By the fault code | 32 min | 70 min | 33 % |
+| **By the network** | **12 min** | **20 min** | **100 %** |
+
+- The fault code gets its best possible order here, from 1,200 training cases per situation.
+- Including faults that did not stop the converter (2,971 cases), it is 42 min by the code and 15 min by the network.
+- The minutes per check are my estimates: 5 for a voltage sensor, 10 for a current sensor, 20 for a switch, 25 for the capacitors. With each one changed to between half and double, the network still saved 51 to 61 % of the time.
+- 100 % is too good for real life. It assumes that a check always shows the fault, and that the fault is one of the 16. The next part tests the second assumption.
+
+## ❓ "I do not know this fault"
+
+The network always picks one of its 16 faults, also when the real one is new. With a bad contact at current sensor A, it blamed a voltage sensor with 98 %. So `unknown.py` takes a second look: do the waves resemble the training cases of the named fault? If not, the answer is "unknown", and the guide starts with fuses, plugs and wires.
+
+Seven faults that were never trained, 100 simulated cases each, average of three networks:
+
+| New fault | Says "unknown" | Sent to a wrong part: before | Now |
+|---|---|---|---|
+| Current sensor: bad contact | 99 % | 79 % | 0 % |
+| Current sensor: stuck at one value | 88 % | 26 % | 0 % |
+| Current sensor: constant offset | 87 % | 50 % | 1 % |
+| Dead sensor and broken switch together | 37 % | 1 % | 0 % |
+| Upper capacitor leaks | 34 % | 51 % | 48 % |
+| Blown fuse in phase C | 32 % | 100 % | 68 % |
+| Shorted turns in an inductor | 0 % | 100 % | 100 % |
+| **Average** | **54 %** | **58 %** | **31 %** |
+
+- The price: 2.5 % of the known faults are called unknown.
+- A blown fuse still looks like a broken switch of the same phase. I tried the rule "this phase carries no current". It does not work: the converter stops 3 to 10 ms after the fuse blows, and with a broken switch the phase is silent just as long. So the guide now says to test the fuse of that phase **before** the switch. The numbers in the table do not count this.
+- Shorted turns hardly change what the sensors see, and the converter keeps running.
+- What helped most was looking at the last 40 ms **before** the converter stopped. Later the waves only show an output that runs empty.
+- I saw all seven faults while building this. The numbers are from new converters, but not from faults that were new to me.
 
 ## 🔍 What went wrong on the way
 
 1. **False alarms outside the training range.** The first network scored 92 to 95 % on normal conditions, but raised false alarms in up to 23 % of the cases outside its range. Doubling only the noise gave 22 false alarms in 60 healthy runs. At 600 ohm it called 19 of 20 healthy runs "switch never turns on", because a light load also keeps the current near zero for longer. Training now covers 150 to 600 ohm and noise from 1x to 3x. On 279 healthy converters at noise 3x, false alarms went from 36 to 2.
 2. **Every converter was identical.** Real parts differ. Now each case has its own inductors, capacitors (up to 10 % off) and sensors (up to 1 % off, plus an offset).
 3. **More data did not help at first.** With the first six faults I trained with 100, 400 and 1,200 converters per situation. Five faults were already near 100 %, and the worn capacitor stayed at 4 to 16 %. The signal is hidden in the noise within 40 ms. Knowing the circuit helped where more data did not, and that became the health check. With 16 faults and harder conditions, more data did help (see above).
-4. **Good converters that do not start.** When the two capacitors differ by more than about 12 %, they charge unevenly. The balancing control needs about 0.1 s to fix that, but rule 4 stops the converter first. In the simulation 8 % of the good converters never start. Starting rule 4 later would probably fix it. I have not tested that yet.
+4. **Good converters that do not start.** When the two capacitors differ by more than about 12 %, they charge unevenly. The balancing control needs about 0.1 s to fix that, but rule 4 stops the converter first. In the first simulation 8 % of the good converters never started. Now `check_startup.py` lets rule 4 begin 0.1 s after power-on: under the harder conditions, 16 of 400 good converters did not start before, and 0 of 400 now. With 1.5x the spread it is 90 before and 27 now, stopped mostly by rule 5. No capacitor passed 406 V meanwhile (rule 3 stops at 420 V). The demo page uses this, the tables above do not.
 
 ## ⚡ What each fault looks like
 
@@ -151,12 +210,15 @@ The rules were made to stop the converter, not to find the broken part. That is 
 | `check_noise.py` | Counts false alarms on 300 healthy converters at noise 3x |
 | `tolerant.h` | Calculates the current and replaces a dead sensor |
 | `check_tolerant.py` | Counts how many converters keep running, with and without it |
+| `check_startup.py` | Tests a later start of rule 4, so that good converters are not stopped at power-on |
 | `check_phases.py` | Checks that faults in phases B and C match those in phase A |
 | `dataset_all.py` | Simulates the 16 faults under harder conditions (13 GB, continues after a stop) |
 | `train_all.py` | Trains on different amounts of that data |
+| `repair.py` | Order of the checks, and how much time it saves |
+| `unknown.py` | Tests the answer "I do not know this fault" |
 | `capacitor.py` | Health check for the capacitors |
 | `export_web.py` | Compiles the simulator to WebAssembly and saves the network for the browser |
-| `check_web.py` | Compares the browser version with Python on 72 cases (needs Node) |
+| `check_web.py` | Compares the browser version with Python on 76 cases (needs Node) |
 | `docs/` | The demo page |
 
 ## ▶️ Run it (Windows)
@@ -172,20 +234,34 @@ python -m venv .venv
 .venv\Scripts\python train.py
 .venv\Scripts\python check_noise.py
 .venv\Scripts\python capacitor.py
-.venv\Scripts\python export_web.py
-.venv\Scripts\python check_web.py
 ```
 
 Keep running, and the larger training:
 
 ```bash
 .venv\Scripts\python check_phases.py
+.venv\Scripts\python check_startup.py 4005
 .venv\Scripts\python check_tolerant.py 7007
 .venv\Scripts\python dataset_all.py 8
-.venv\Scripts\python train_all.py 20000 300:8 1200:8 4800:8 9600:8 9600:1
+.venv\Scripts\python train_all.py 20000 300:8 1200:8 4800:8 9600:8 9600:1:0 9600:1:1 9600:1:2
+.venv\Scripts\python train_all.py 80000 4800:8:0 4800:8:1 4800:8:2 9600:8:0 9600:8:1 9600:8:2 9600:1:0 9600:1:1 9600:1:2
+.venv\Scripts\python repair.py
+.venv\Scripts\python unknown.py 9301
 ```
 
-`dataset_all.py 8` needs about 2 hours and 13 GB of disk. `train_all.py` needs about 17 minutes for one training of each size.
+`dataset_all.py 8` needs about 2 hours and 13 GB of disk. The first `train_all.py` line needs about 19 minutes, the longer trainings a few hours together.
+
+The two networks with the 80 ms look, in PowerShell. The second one is on the demo page:
+
+```powershell
+$env:WINDOW = 1600
+.venv\Scripts\python train_all.py 80000 9600:8:0 9600:8:1 9600:1:0 9600:1:1 9600:1:2
+.venv\Scripts\python dataset_all.py 8 2
+$env:KEEP = 2
+.venv\Scripts\python train_all.py 80000 9600:1:0 9600:1:1 9600:1:2
+```
+
+`export_web.py` and `check_web.py` need these networks.
 
 The first build takes about a minute. No PSIM and no separate C compiler are needed. On my 12-thread PC, `dataset.py` takes about 13 minutes, `capacitor.py` 3 minutes, and `train.py` about 4 minutes with an RTX 5060 Ti.
 
@@ -211,7 +287,7 @@ Only the Vienna rectifier works today. These are plans, in this order:
 - High grid voltage (above 1.08x) with a very light load is not tested, because the start-up charge already stops the converter there.
 - The noise (0.05 A, 0.5 V) and the ranges and part differences in `cases.py` are my assumptions.
 - The note does not say how rule 5 measures the current error. I used the length of the dq error.
-- Only one fault happens at a time. The demo and the first table have sensor and switch faults only in phase A.
+- Only one fault happens at a time. The first table has sensor and switch faults only in phase A.
 - The converter keeps running only when the current sensor of phase A reads 0, not when it reads a wrong value.
 - The harder conditions (`make_hard_cases`) are my assumptions too.
 - The circuit and numbers come from my public study notes only.

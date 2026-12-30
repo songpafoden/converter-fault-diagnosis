@@ -1,6 +1,7 @@
 """Does more data help? Trains the same networks on 300 to 9,600 cases per situation, every fault of ALL_FAULTS.
-Usage: [WINDOW=1600] train_all.py steps per_situation:width[:seed] ...     Results are added to build/hard/results.jsonl"""
-import json, sys, time
+Usage: [WINDOW=1600] [KEEP=3] train_all.py steps per_situation:width[:seed] ...     Results are added to build/hard/results.jsonl
+KEEP: also train on so many blocks where the controller replaces a dead current sensor and keeps running"""
+import json, os, sys, time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
@@ -12,6 +13,7 @@ from score_rules import summarize
 from sim import ALL_FAULTS
 from train import DEV, W, Net, choose_limit, first_alarm, predict, score
 
+KEEP = int(os.environ.get("KEEP", 0))
 CLASS = np.array([0 if s in NORMAL else ALL_FAULTS.index(s) for s in ALL_SITUATIONS])
 NAMES = [ALL_SITUATIONS[i] for i in range(len(ALL_SITUATIONS))]
 
@@ -38,6 +40,10 @@ class Batches:
             k = d["keep"][d["keep"] % BLOCK < left]                  # cases are ordered by situation
             self.blocks.append(d)
             rows.append(np.stack([np.full(len(k), b), k], 1))
+        for b in range(KEEP):
+            self.blocks.append(load(f"keep{b}"))
+            k = self.blocks[-1]["keep"]
+            rows.append(np.stack([np.full(len(k), len(self.blocks) - 1), k], 1))
         self.rows = np.concatenate(rows)
         self.last = self.blocks[0]["all"].shape[2]
 
@@ -74,7 +80,7 @@ def fit(batches, width, seed, steps):
 
 
 if __name__ == "__main__":
-    steps, val, tests = int(sys.argv[1]), test_set("val"), {k: test_set(k) for k in ("test", "far")}
+    steps, val, tests = int(sys.argv[1]), test_set("val"), {k: test_set(k) for k in ("test", "far", "keep_test")[:3 if KEEP else 2]}
     for k, d in tests.items():
         found, false, named, _ = summarize([NAMES[i] for i in d["situation"]], d["code"])
         print(f"rules {k:10s} detected {found:.1%}  false alarms {false:.1%} of the healthy  named {named:.1%}  ({len(d['code'])} cases)")
@@ -84,14 +90,14 @@ if __name__ == "__main__":
         batches = Batches(size, seed)
         net = fit(batches, width, seed, steps)
         limit = choose_limit(net, val, 1.0)
-        out = {"per_situation": size, "cases": len(batches.rows), "width": width, "seed": seed, "steps": steps, "limit": limit, "window": W,
+        out = {"per_situation": size, "cases": len(batches.rows), "width": width, "seed": seed, "steps": steps, "limit": limit, "window": W, "keep": KEEP,
                "params": sum(p.numel() for p in net.parameters()), "seconds": round(time.time() - start)}
         for k, d in {"val": val, **tests}.items():
             code, t = first_alarm(*predict(net, d), limit)
             found, false, named = score(d, code, t)
             out[k] = {"detected": found, "false": false, "named": named,
                       "right": {s: float((code[d["situation"] == i] == CLASS[i]).mean()) for i, s in enumerate(NAMES)}}
-        torch.save({"net": net.state_dict(), "limit": limit, "width": width}, OUT / f"net_{size}_{width}_{seed}_{steps}_{W}.pt")
+        torch.save({"net": net.state_dict(), "limit": limit, "width": width}, OUT / f"net_{size}_{width}_{seed}_{steps}_{W}{f'_keep{KEEP}' if KEEP else ''}.pt")
         with open(OUT / "results.jsonl", "a") as f:
             f.write(json.dumps(out, default=float) + "\n")
         u, v = out["test"], out["far"]

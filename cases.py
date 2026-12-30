@@ -1,6 +1,6 @@
 """Random operating conditions, shared by the rules and (later) the AI, so both face the same cases."""
 import numpy as np
-from sim import ALL_FAULTS, FAULTS
+from sim import ALL_FAULTS, FAULTS, NEW_FAULTS
 
 # Not faults, but the converter must live with them: an alarm here is a false alarm
 NORMAL = ["none", "load_step", "grid_dip"]
@@ -83,4 +83,17 @@ def make_hard_cases(per_situation, seed, far=False):
             elif s in ("cup_loss", "clow_loss"):
                 p["severity"] = r.uniform(0.3, 0.8)
             cases.append((s, {"fault": s if s in ALL_FAULTS else "none", **p}))
+    return cases
+
+
+# What the severity means for the faults that are never trained, see sim.c. My assumptions
+NEW_RANGE = {"up_leak": (400, 1500), "ia_offset": (1, 4), "la_short": (0.1, 0.5)}
+
+
+def make_new_cases(per_situation, seed):
+    """Faults of NEW_FAULTS under the same conditions as make_hard_cases."""
+    r, cases = np.random.default_rng(seed), []
+    for j, s in enumerate(NEW_FAULTS):
+        for _, p in [c for c in make_hard_cases(per_situation, seed + j) if c[0] == "ia_zero"]:
+            cases.append((s, {**p, "fault": s, "severity": r.uniform(*NEW_RANGE.get(s, (1, 1)))}))
     return cases

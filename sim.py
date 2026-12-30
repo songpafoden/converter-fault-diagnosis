@@ -9,6 +9,8 @@ SIGNALS = ["t", "m_vab", "m_vbc", "m_ia", "m_ib", "m_vdc", "m_vup",  # m_ = what
 FAULTS = ["none", "ia_zero", "vab_zero", "vup_gain", "sa_open", "sa_short", "cup_loss"]  # same order as sim.c
 # FAULTS is what the network on the demo page knows. ALL_FAULTS adds phases B and C, for train_all.py
 ALL_FAULTS = FAULTS + ["ib_zero", "vbc_zero", "vdc_gain", "sb_open", "sc_open", "sb_short", "sc_short", "clow_loss", "ia_gain", "ib_gain"]
+# Never trained: unknown.py tests whether the network admits that it does not know them
+NEW_FAULTS = ["ia_stuck", "up_leak", "ia_offset", "ia_loose", "la_short", "fuse_c", "two_faults"]
 
 
 def build(name="sim", replace=None):
@@ -32,7 +34,7 @@ def run(exe, fault="none", **params):
     """Run one case and return {signal name: array}."""
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "out.bin"
-        args = [f"{k}={v}" for k, v in {"fault": ALL_FAULTS.index(fault), **params}.items()]
+        args = [f"{k}={v}" for k, v in {"fault": (ALL_FAULTS + NEW_FAULTS).index(fault), **params}.items()]
         r = subprocess.run([str(exe), str(path), *args], capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError(f"{fault} {params}: {r.stderr.strip()}")

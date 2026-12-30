@@ -64,14 +64,14 @@ function classify(model, x) {
   return e.map((v) => v / total);
 }
 
-// The network looks at the last 40 ms every 5 ms. An alarm needs the same sure answer three times in a row.
+// The network looks at the last 80 ms (model.window) every 5 ms. An alarm needs the same sure answer three times in a row.
 export function diagnose(model, d) {
   const x = channels(d), steps = [];
   let run = 0, last = 0, alarm = null;
   for (let end = model.window; end <= d.t.length; end += model.stride) {
     const p = classify(model, x.map((c) => c.subarray(end - model.window, end)));
     const best = p.indexOf(Math.max(...p)), named = p[best] >= model.limit ? best : 0;
-    const t = model.t0 + (end - 1) * model.dt;
+    const t = d.t[0] + (end - 1) * model.dt;
     run = named && named === last ? run + 1 : named ? 1 : 0;
     last = named;
     steps.push({ t, p });
@@ -79,4 +79,17 @@ export function diagnose(model, d) {
   }
   const k = d.code.findIndex((c) => c > 0);
   return { steps, alarm, rule: k < 0 ? null : { code: d.code[k], t: d.t[k] } };
+}
+
+// Same as order() and opinion(p, "surest") in repair.py: the best chance per minute goes first
+export function repairOrder(model, steps) {
+  const sure = (s) => Math.max(...s.p.slice(1));
+  const { p } = steps.reduce((a, s) => (sure(s) > sure(a) ? s : a));
+  const faults = p.length - 1, total = Math.max(p.slice(1).reduce((a, v) => a + v, 0), 1e-12);
+  return model.checks
+    .map(([name, minutes, shows, what], index) => {
+      const chance = shows.reduce((a, f) => a + (p[model.faults.indexOf(f)] / total) * (1 - model.doubt) + model.doubt / faults, 0);
+      return { index, name, minutes, what, chance };
+    })
+    .sort((a, b) => b.chance / b.minutes - a.chance / a.minutes);
 }
